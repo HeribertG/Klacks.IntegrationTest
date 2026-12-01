@@ -36,7 +36,7 @@ namespace Klacks.IntegrationTest.OAuth;
 public class OAuthTrustedRedirectFlowTests
 {
     private const string TestUserPrefix = "INTEGRATION_TEST_oauthflow_";
-    private const string AdminPassword = "Itest-P@ssw0rt-1x";
+    private const string TestPassword = "Itest-P@ssw0rt-1x";
     private const string ClaudeRedirectUri = "https://claude.ai/api/mcp/auth_callback";
     private const string EvilRedirectUri = "https://evil.example.org/callback";
     private const string LoopbackRedirectUri = "http://127.0.0.1:33418/callback";
@@ -56,7 +56,8 @@ public class OAuthTrustedRedirectFlowTests
     private OAuthFlowTestWebApplicationFactory _factory = null!;
     private HttpClient _client = null!;
     private McpCallRecorder _recorder = null!;
-    private AppUser _adminUser = null!;
+    private AppUser _owner = null!;
+    private AppUser _supervisor = null!;
     private readonly List<string> _createdClientIds = [];
     private int _requestCounter;
 
@@ -72,7 +73,8 @@ public class OAuthTrustedRedirectFlowTests
         _recorder = _factory.Services.GetRequiredService<McpCallRecorder>();
 
         await DeleteTestDataAsync();
-        _adminUser = await CreateAdminAsync();
+        _owner = await CreateUserAsync("admin", Roles.Admin);
+        _supervisor = await CreateUserAsync("supervisor", Roles.Authorised);
     }
 
     [OneTimeTearDown]
@@ -326,8 +328,8 @@ public class OAuthTrustedRedirectFlowTests
         var clientId = await RegisterClientAsync(ClaudeRedirectUri, null);
         var form = new Dictionary<string, string>
         {
-            [OAuthConstants.ParameterEmail] = _adminUser.Email!,
-            [OAuthConstants.ParameterPassword] = AdminPassword,
+            [OAuthConstants.ParameterEmail] = _owner.Email!,
+            [OAuthConstants.ParameterPassword] = TestPassword,
             [OAuthConstants.ParameterDecision] = DecisionApprove,
             [OAuthConstants.ParameterClientId] = clientId,
             [OAuthConstants.ParameterRedirectUri] = ClaudeRedirectUri,
@@ -368,6 +370,37 @@ public class OAuthTrustedRedirectFlowTests
         _factory.Overrides.Set(SettingKeys.OAuthConnectionsMode, "off");
 
         (await CallMcpAsync(manual)).ShouldBe(HttpStatusCode.OK);
+    }
+
+    [Test]
+    public async Task Approve_AsSupervisor_IsRefusedWithTheAdminOnlyMessageAndIssuesNoCode()
+    {
+        var clientId = await RegisterClientAsync(ClaudeRedirectUri, null);
+        var page = await GetConsentPageAsync(clientId, ClaudeRedirectUri);
+        var form = ConsentForm(page, clientId, ClaudeRedirectUri, DecisionApprove, null, _supervisor);
+        var request = WithIp(HttpMethod.Post, "/oauth/authorize", new FormUrlEncodedContent(form));
+        request.Headers.TryAddWithoutValidation("Accept-Language", "en");
+
+        using var response = await _client.SendAsync(request);
+        var html = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+
+        response.Headers.Location.ShouldBeNull();
+        html.ShouldContain(OAuthConsentTexts.EnglishOf(OAuthConsentTexts.ErrorAccountNotAllowed));
+        html.ShouldContain("Only an administrator account may connect a tool.");
+
+        using var scope = _factory.Services.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<DataBaseContext>();
+        (await context.OAuthAuthorizationCodes.CountAsync(row => row.UserId == _supervisor.Id)).ShouldBe(0);
+    }
+
+    [Test]
+    public async Task SupervisorAccessToken_IsRefusedAtTheMcpEndpoint_WhileTheAdminTokenWorks()
+    {
+        var supervisorToken = await CreateManualTokenAsync(_supervisor);
+        var adminToken = await CreateManualTokenAsync();
+
+        (await CallMcpAsync(supervisorToken)).ShouldBe(HttpStatusCode.Unauthorized);
+        (await CallMcpAsync(adminToken)).ShouldBe(HttpStatusCode.OK);
     }
 
     [Test]
@@ -463,13 +496,13 @@ public class OAuthTrustedRedirectFlowTests
         return new ConsentPage(html, WebUtility.HtmlDecode(match.Groups["token"].Value));
     }
 
-    private Dictionary<string, string> ConsentForm(ConsentPage page, string clientId, string redirectUri, string decision, string? accessMode)
+    private Dictionary<string, string> ConsentForm(ConsentPage page, string clientId, string redirectUri, string decision, string? accessMode, AppUser? signIn = null)
     {
         var form = new Dictionary<string, string>
         {
             [ConsentTokenField] = page.AntiforgeryToken,
-            [OAuthConstants.ParameterEmail] = _adminUser.Email!,
-            [OAuthConstants.ParameterPassword] = AdminPassword,
+            [OAuthConstants.ParameterEmail] = (signIn ?? _owner).Email!,
+            [OAuthConstants.ParameterPassword] = TestPassword,
             [OAuthConstants.ParameterDecision] = decision,
             [OAuthConstants.ParameterClientId] = clientId,
             [OAuthConstants.ParameterRedirectUri] = redirectUri,
@@ -545,19 +578,19 @@ public class OAuthTrustedRedirectFlowTests
         var context = scope.ServiceProvider.GetRequiredService<DataBaseContext>();
         return await context.PersonalAccessTokens
             .AsNoTracking()
-            .Where(token => token.UserId == _adminUser.Id && token.IsOAuthIssued)
+            .Where(token => token.UserId == _owner.Id && token.IsOAuthIssued)
             .OrderByDescending(token => token.CreateTime)
             .FirstAsync();
     }
 
-    private async Task<string> CreateManualTokenAsync()
+    private async Task<string> CreateManualTokenAsync(AppUser? owner = null)
     {
         var (plaintext, hash, prefix) = Klacks.Api.Domain.Security.PatTokenGenerator.Generate();
         using var scope = _factory.Services.CreateScope();
         var repository = scope.ServiceProvider.GetRequiredService<IPersonalAccessTokenRepository>();
         await repository.AddAsync(new PersonalAccessToken
         {
-            UserId = _adminUser.Id,
+            UserId = (owner ?? _owner).Id,
             Name = TestUserPrefix + "manual",
             TokenHash = hash,
             TokenPrefix = prefix,
@@ -566,23 +599,23 @@ public class OAuthTrustedRedirectFlowTests
         return plaintext;
     }
 
-    private async Task<AppUser> CreateAdminAsync()
+    private async Task<AppUser> CreateUserAsync(string suffix, string role)
     {
         using var scope = _factory.Services.CreateScope();
         var userManager = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
 
         var user = new AppUser
         {
-            UserName = TestUserPrefix + "admin",
-            Email = TestUserPrefix + "admin@example.invalid",
-            FirstName = TestUserPrefix + "admin",
-            LastName = TestUserPrefix + "admin"
+            UserName = TestUserPrefix + suffix,
+            Email = TestUserPrefix + suffix + "@example.invalid",
+            FirstName = TestUserPrefix + suffix,
+            LastName = TestUserPrefix + suffix
         };
 
-        var created = await userManager.CreateAsync(user, AdminPassword);
+        var created = await userManager.CreateAsync(user, TestPassword);
         created.Succeeded.ShouldBeTrue(string.Join("; ", created.Errors.Select(error => error.Description)));
 
-        var roleAdded = await userManager.AddToRoleAsync(user, Roles.Admin);
+        var roleAdded = await userManager.AddToRoleAsync(user, role);
         roleAdded.Succeeded.ShouldBeTrue(string.Join("; ", roleAdded.Errors.Select(error => error.Description)));
 
         return user;
