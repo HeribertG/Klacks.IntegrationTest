@@ -36,7 +36,7 @@ namespace Klacks.IntegrationTest.OAuth;
 public class OAuthTrustedRedirectFlowTests
 {
     private const string TestUserPrefix = "INTEGRATION_TEST_oauthflow_";
-    private const string SupervisorPassword = "Itest-P@ssw0rt-1x";
+    private const string AdminPassword = "Itest-P@ssw0rt-1x";
     private const string ClaudeRedirectUri = "https://claude.ai/api/mcp/auth_callback";
     private const string EvilRedirectUri = "https://evil.example.org/callback";
     private const string LoopbackRedirectUri = "http://127.0.0.1:33418/callback";
@@ -56,7 +56,7 @@ public class OAuthTrustedRedirectFlowTests
     private OAuthFlowTestWebApplicationFactory _factory = null!;
     private HttpClient _client = null!;
     private McpCallRecorder _recorder = null!;
-    private AppUser _supervisor = null!;
+    private AppUser _adminUser = null!;
     private readonly List<string> _createdClientIds = [];
     private int _requestCounter;
 
@@ -72,7 +72,7 @@ public class OAuthTrustedRedirectFlowTests
         _recorder = _factory.Services.GetRequiredService<McpCallRecorder>();
 
         await DeleteTestDataAsync();
-        _supervisor = await CreateSupervisorAsync();
+        _adminUser = await CreateAdminAsync();
     }
 
     [OneTimeTearDown]
@@ -326,8 +326,8 @@ public class OAuthTrustedRedirectFlowTests
         var clientId = await RegisterClientAsync(ClaudeRedirectUri, null);
         var form = new Dictionary<string, string>
         {
-            [OAuthConstants.ParameterEmail] = _supervisor.Email!,
-            [OAuthConstants.ParameterPassword] = SupervisorPassword,
+            [OAuthConstants.ParameterEmail] = _adminUser.Email!,
+            [OAuthConstants.ParameterPassword] = AdminPassword,
             [OAuthConstants.ParameterDecision] = DecisionApprove,
             [OAuthConstants.ParameterClientId] = clientId,
             [OAuthConstants.ParameterRedirectUri] = ClaudeRedirectUri,
@@ -468,8 +468,8 @@ public class OAuthTrustedRedirectFlowTests
         var form = new Dictionary<string, string>
         {
             [ConsentTokenField] = page.AntiforgeryToken,
-            [OAuthConstants.ParameterEmail] = _supervisor.Email!,
-            [OAuthConstants.ParameterPassword] = SupervisorPassword,
+            [OAuthConstants.ParameterEmail] = _adminUser.Email!,
+            [OAuthConstants.ParameterPassword] = AdminPassword,
             [OAuthConstants.ParameterDecision] = decision,
             [OAuthConstants.ParameterClientId] = clientId,
             [OAuthConstants.ParameterRedirectUri] = redirectUri,
@@ -545,7 +545,7 @@ public class OAuthTrustedRedirectFlowTests
         var context = scope.ServiceProvider.GetRequiredService<DataBaseContext>();
         return await context.PersonalAccessTokens
             .AsNoTracking()
-            .Where(token => token.UserId == _supervisor.Id && token.IsOAuthIssued)
+            .Where(token => token.UserId == _adminUser.Id && token.IsOAuthIssued)
             .OrderByDescending(token => token.CreateTime)
             .FirstAsync();
     }
@@ -557,7 +557,7 @@ public class OAuthTrustedRedirectFlowTests
         var repository = scope.ServiceProvider.GetRequiredService<IPersonalAccessTokenRepository>();
         await repository.AddAsync(new PersonalAccessToken
         {
-            UserId = _supervisor.Id,
+            UserId = _adminUser.Id,
             Name = TestUserPrefix + "manual",
             TokenHash = hash,
             TokenPrefix = prefix,
@@ -566,23 +566,23 @@ public class OAuthTrustedRedirectFlowTests
         return plaintext;
     }
 
-    private async Task<AppUser> CreateSupervisorAsync()
+    private async Task<AppUser> CreateAdminAsync()
     {
         using var scope = _factory.Services.CreateScope();
         var userManager = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
 
         var user = new AppUser
         {
-            UserName = TestUserPrefix + "supervisor",
-            Email = TestUserPrefix + "supervisor@example.invalid",
-            FirstName = TestUserPrefix + "supervisor",
-            LastName = TestUserPrefix + "supervisor"
+            UserName = TestUserPrefix + "admin",
+            Email = TestUserPrefix + "admin@example.invalid",
+            FirstName = TestUserPrefix + "admin",
+            LastName = TestUserPrefix + "admin"
         };
 
-        var created = await userManager.CreateAsync(user, SupervisorPassword);
+        var created = await userManager.CreateAsync(user, AdminPassword);
         created.Succeeded.ShouldBeTrue(string.Join("; ", created.Errors.Select(error => error.Description)));
 
-        var roleAdded = await userManager.AddToRoleAsync(user, Roles.Authorised);
+        var roleAdded = await userManager.AddToRoleAsync(user, Roles.Admin);
         roleAdded.Succeeded.ShouldBeTrue(string.Join("; ", roleAdded.Errors.Select(error => error.Description)));
 
         return user;
