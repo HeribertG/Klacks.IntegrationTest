@@ -182,6 +182,9 @@ public class FirstStartOwnAdminSetupConcurrencyTests
             usernames,
             provider.GetRequiredService<AuthMapper>(),
             provider.GetRequiredService<IUnitOfWork>(),
+            new RefreshTokenService(
+                provider.GetRequiredService<DataBaseContext>(), TimeProvider.System, Substitute.For<ILogger<RefreshTokenService>>()),
+            new PersonalAccessTokenRepository(provider.GetRequiredService<DataBaseContext>()),
             Substitute.For<ILogger<CompleteOwnAdminSetupCommandHandler>>());
 
         await handler.Handle(
